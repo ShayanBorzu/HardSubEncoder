@@ -11,16 +11,64 @@ A .NET 10 console app that burns (hard-codes) UTF-8 subtitle files into videos u
 - **Stream-Copied Audio & Faststart MP4s** — Keeps original audio untouched (`-c:a copy`) and writes `yuv420p` MP4s with `-movflags +faststart`.
 - **Live Progress & Full Logs** — Reads video duration via `ffprobe`, renders a 30-character console progress bar from FFmpeg `-progress pipe:1`, and writes exact commands and stderr output to `<name>_log.txt`.
 
+Example console output:
+
+```text
+Encoding 1080p : [██████████████████████████████] 100.0% Encoded Successfully.
+Encoding 720p  : [███████████░░░░░░░░░░░░░░░░░░░]  37.4%
+```
+
 ## Requirements
 
 - **.NET 10 SDK** (`TargetFramework: net10.0`)
-- **FFmpeg & ffprobe** built with `libass` support (for the `subtitles` filter)
-  - **macOS (default in code):** Homebrew `ffmpeg-full` (`/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg` and `ffprobe`)
-  - **Windows:** `Gyan.FFmpeg` (via `winget`) and update the binary paths and font constants in `HardSubEncoder/Program.cs`
+- **FFmpeg & ffprobe** built with `libass` support (required for the `subtitles` filter)
+- **macOS or Windows 10/11** (ships with Apple Silicon macOS defaults; Windows and Intel Macs require updating constants in `HardSubEncoder/Program.cs`)
 
-## Build
+## Installation
+
+### macOS
+
+1. Install the .NET 10 SDK and Homebrew `ffmpeg-full` (the standard `ffmpeg` formula may lack `libass`):
 
 ```bash
+brew install --cask dotnet-sdk
+brew install ffmpeg-full
+ls /opt/homebrew/opt/ffmpeg-full/bin/ffmpeg /opt/homebrew/opt/ffmpeg-full/bin/ffprobe
+```
+
+*(On Intel Macs, Homebrew installs to `/usr/local` instead of `/opt/homebrew`; update `FfmpegPath` and `FfprobePath` in `HardSubEncoder/Program.cs` accordingly.)*
+
+2. Clone and build:
+
+```bash
+git clone <repository-url>
+cd HardSubEncoder
+dotnet build -c Release
+```
+
+### Windows
+
+1. Install the .NET 10 SDK, Git, and FFmpeg (the Gyan.dev build includes `libass`):
+
+```powershell
+winget install Microsoft.DotNet.SDK.10
+winget install Git.Git
+winget install Gyan.FFmpeg
+```
+
+Close and reopen your terminal, then verify `dotnet --version`, `ffmpeg -version`, and `ffprobe -version`.
+
+2. Update the constants at the top of `HardSubEncoder/Program.cs` (because `Geeza Pro` does not exist on Windows):
+
+```csharp
+const string FfmpegPath = "ffmpeg";     // found through PATH
+const string FfprobePath = "ffprobe";   // found through PATH
+const string FontName = "Tahoma";       // supports Persian/Arabic; "Segoe UI" also works
+```
+
+3. Build:
+
+```powershell
 dotnet build -c Release
 ```
 
@@ -30,9 +78,33 @@ dotnet build -c Release
 dotnet run --project HardSubEncoder -- <video-path> <subtitle-path> [output-dir]
 ```
 
-- `<video-path>` — Required path to the source video file.
-- `<subtitle-path>` — Required path to the UTF-8 subtitle file (`.srt` or `.ass`).
-- `[output-dir]` — Optional output directory (defaults to the source video's folder).
+| Argument | Required | Description |
+| :--- | :--- | :--- |
+| `<video-path>` | Yes | Source video file |
+| `<subtitle-path>` | Yes | UTF-8 subtitle file (`.srt` or `.ass`) |
+| `[output-dir]` | No | Output directory (defaults to the source video's folder) |
+
+### Examples
+
+```bash
+# macOS
+dotnet run --project HardSubEncoder -- ~/Movies/lecture.mp4 ~/Movies/lecture.srt
+dotnet run --project HardSubEncoder -- ~/Movies/lecture.mp4 ~/Movies/lecture.srt ~/Movies/out
+```
+
+```powershell
+# Windows (PowerShell)
+dotnet run --project HardSubEncoder -- "C:\Videos\lecture.mp4" "C:\Videos\lecture.srt"
+dotnet run --project HardSubEncoder -- "C:\Videos\lecture.mp4" "C:\Videos\lecture.srt" "C:\Videos\out"
+```
+
+Or run a published build directly:
+
+```bash
+dotnet publish HardSubEncoder -c Release -o publish
+./publish/HardSubEncoder ~/Movies/lecture.mp4 ~/Movies/lecture.srt           # macOS
+.\publish\HardSubEncoder.exe "C:\Videos\lecture.mp4" "C:\Videos\lecture.srt" # Windows
+```
 
 ### Output Files
 
@@ -43,8 +115,6 @@ For an input named `lecture.mp4`:
 - `lecture_480p_hardsub.mp4`
 - `lecture_log.txt`
 
-> **Note:** Existing output files with the same names are overwritten (`-y`).
-
 ## Configuration
 
 Settings are defined as constants at the top of `HardSubEncoder/Program.cs`:
@@ -53,12 +123,50 @@ Settings are defined as constants at the top of `HardSubEncoder/Program.cs`:
 | :--- | :--- | :--- |
 | `FfmpegPath` | `/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg` | Path to the `ffmpeg` executable |
 | `FfprobePath` | `/opt/homebrew/opt/ffmpeg-full/bin/ffprobe` | Path to the `ffprobe` executable |
-| `FontName` | `Geeza Pro` | Subtitle font name (e.g., `Tahoma` or `Segoe UI` on Windows) |
+| `FontName` | `Geeza Pro` | Subtitle font name (must be installed on your system) |
 | `FontSize` | `18` | Subtitle font size |
 | `Qualities` | `1080p/20`, `720p/21`, `480p/22` | Tuples of `(Name, Height, Crf)` |
 
-*(The repo also includes `HardSubEncoder/data/Vazirmatn-VariableFont_wght.ttf`, though it is not currently referenced by `Program.cs`.)*
+Lower CRF values produce higher quality and larger files (18–23 is typical). To add an output size, append a tuple to `Qualities`, e.g., `("1440p", 1440, 19)`.
 
-## Additional Documentation
+## How It Works
 
-For platform-specific installation commands, troubleshooting tips, and step-by-step setup examples, see `HardSubEncoder/README.md`.
+1. Validates arguments and checks that both input files exist.
+2. Calls `ffprobe` to read the video duration in seconds.
+3. Copies the subtitle file to a temporary folder as `sub.srt` or `sub.ass`.
+4. Scales first, then burns subtitles (`scale=-2:<height>,subtitles=sub.srt:charenc=UTF-8:force_style='...'`) so font size stays visually consistent across qualities.
+5. Parses FFmpeg `-progress pipe:1` output to update the console progress bar.
+6. Writes the exact FFmpeg command lines and stderr output to `<name>_log.txt`, then removes the temporary directory.
+
+## Troubleshooting
+
+| Problem | Fix |
+| :--- | :--- |
+| `No such filter: 'subtitles'` | Install an FFmpeg build with `libass` support (e.g., `ffmpeg-full` on macOS). |
+| `Could not read video duration.` | Verify the video path, file integrity, and `FfprobePath`. |
+| Garbled subtitle text | Save the subtitle file with UTF-8 encoding. |
+| Wrong font or missing glyphs | Confirm `FontName` is installed and supports your script. |
+| FFmpeg permission / not found error | Double-check `FfmpegPath` and `FfprobePath`. |
+
+## Limitations
+
+- Ships with macOS Homebrew defaults; Windows and Intel Macs require updating constants in `Program.cs`.
+- Encodes sequentially on CPU (`libx264`), so long videos take time.
+- Burning subtitles requires re-encoding the video track (video cannot be stream-copied).
+- Overwrites existing output files with matching names (`-y`).
+
+## Project Structure
+
+```text
+HardSubEncoder/
+├── .gitignore
+├── HardSubEncoder.sln
+├── README.md
+└── HardSubEncoder/
+    ├── HardSubEncoder.csproj
+    ├── Program.cs
+    └── data/
+        └── Vazirmatn-VariableFont_wght.ttf
+```
+
+*(Note: `HardSubEncoder/data/Vazirmatn-VariableFont_wght.ttf` is bundled in the project folder but is not currently referenced by `Program.cs` or `HardSubEncoder.csproj`.)*
